@@ -342,6 +342,13 @@ if (A) {
     }
   }
   const kst = (d, hm) => Date.parse(d + 'T' + hm + ':00+09:00');
+  { // 만기일은 거래일 달력으로 정한다 — 앞 검사가 남긴 가짜 달력에는 12월 거래일이 없어, 오늘이 그 날짜를 지나면 만기가 당겨진다
+    const days = [];
+    for (let i = 0; i < 45; i++) days.push(String(20200101 + i)); // isKrBiz 활성화 요건(>40개)
+    days.push('20261126', '20261209', '20261210', '20261211', S.todayYmd());
+    S.cache.set('krbiz', { ts: Date.now(), ttl: 6 * 3600e3, data: days });
+    await S.loadKrDays();
+  }
   assert.strictEqual(S.idxFutCode('01', kst('2026-11-26', '18:01')), 'A01612');
   assert.strictEqual(S.idxFutCode('06', kst('2026-11-26', '18:01')), 'A06612');
   assert.strictEqual(S.idxFutCode('01', kst('2026-12-10', '12:00')), 'A01612', '만기일 낮까지는 그 월물');
@@ -946,6 +953,19 @@ if (A) {
   assert.ok(new Date(ca.validTo) > new Date(Date.now() + 90 * 86400e3),
     '중간 인증서 만료 90일 전 — 잎 인증서 AIA의 crt.sectigo.com에서 새로 받아 교체할 것');
   ok('내장 Sectigo 중간 인증서의 지문·주체·발급자가 맞다');
+
+  // ---------- 4z. 공개 서버 포트폴리오 저장이 계좌 이름을 지킨다 (auth.js가 있을 때만) ----------
+  if (A) {
+    assert.deepStrictEqual(A.pfClean([
+      { code: '069500', name: 'KODEX 200', avg: 30000, qty: 10, acct: ' 연금저축 ' },
+      { code: '069500', name: 'KODEX 200', avg: 31000, qty: 5 },
+    ]), [
+      { code: '069500', name: 'KODEX 200', avg: 30000, qty: 10, acct: '연금저축' },
+      { code: '069500', name: 'KODEX 200', avg: 31000, qty: 5 },
+    ], '같은 종목을 계좌별로 담고, 계좌 이름은 앞뒤 공백만 지워 남겨야 한다');
+    ok('포트폴리오 저장이 같은 종목의 계좌별 행과 계좌 이름을 지킨다');
+  }
+  assert.ok(S.HTML.includes('id="pfacct"') && S.HTML.includes('id="pfaccts"'), '포트폴리오 입력 창에 계좌 칸, 목록 위에 계좌 선택 줄이 있어야 한다');
 
   // ---------- 5a. 공개 서버는 루프백만 듣는다 (auth.js가 있을 때만) ----------
   // 전체 인터페이스에 붙으면 공인IP:8778로 평문 HTTP 접속이 열려 비밀번호와 세션 쿠키가 그대로 흐른다.

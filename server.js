@@ -9,7 +9,7 @@
 // 엔진을 <script src>로 싣기 전에 window.__net(url, opts) → Promise<Response>를 넣어 두면 된다.
 const NODE = typeof process !== 'undefined' && !!(process.versions && process.versions.node);
 // 설정 창 제목 옆에 보이는 버전. 안드로이드 versionName(android/app/build.gradle)과 같아야 한다(test.js가 본다).
-const APP_VERSION = '1.7.1';
+const APP_VERSION = '1.7.2';
 const http = NODE ? require('http') : null;
 const https = NODE ? require('https') : null;
 const zlib = NODE ? require('zlib') : null;
@@ -3333,6 +3333,12 @@ const HTML = `<!doctype html>
   .pfrow .nm a { color: inherit; text-decoration: none; }
   .pfrow .nm a:hover { text-decoration: underline; }
   .pfrow .act { margin-left: auto; display: flex; gap: 4px; }
+  .pfrow .nm .pfac { font-size: 11px; font-weight: normal; color: var(--muted2); border: 1px solid var(--bd);
+    border-radius: 5px; padding: 0 5px; white-space: nowrap; }
+  #pfaccts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  #pfaccts button { font-size: 12.5px; padding: 4px 11px; border-radius: 14px; background: none; color: var(--muted2); border: 1px solid var(--bd); }
+  #pfaccts button.on { background: var(--gold); border-color: var(--gold); color: #fff; font-weight: 600; }
+  html[data-theme=dark] #pfaccts button.on { color: #1c1f26; }
   .pfrow .act button { padding: 4px 6px; border-color: transparent; background: none; color: var(--muted); line-height: 0; }
   .pfrow .act button:hover { background: var(--hover); color: var(--fg); }
   .pfrow .act svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7;
@@ -3430,6 +3436,7 @@ const HTML = `<!doctype html>
       <button id="pfaddbtn" onclick="pfOpen(-1)">+ 추가</button>
     </span>
   </div>
+  <div id="pfaccts" style="display:none"></div>
   <div id="pfsum"></div>
   <div id="pfbody"></div>
 </div>
@@ -3557,6 +3564,11 @@ const HTML = `<!doctype html>
   <div class="sec">
     <div class="muted">보유수량 (주)</div>
     <input id="pfqty" type="number" step="any" min="0" inputmode="decimal" placeholder="예: 150">
+  </div>
+  <div class="sec">
+    <div class="muted">계좌 (선택)</div>
+    <input id="pfacct" list="pfacctl" maxlength="20" autocomplete="off" placeholder="예: 연금저축, ISA">
+    <datalist id="pfacctl"></datalist>
   </div>
   <div class="err" id="pferr"></div>
   <div class="sec btns">
@@ -3751,7 +3763,7 @@ async function kisDel(){
 // 하루 한 번만 받는 자료(구성종목 PDF)의 상태. 리밸런싱이 늦게 올라온 날 손으로 새로 받을 수 있게 한다.
 // 설정 창은 지금 보고 있는 것만 이야기한다 — 홈이면 포트폴리오 종목, 종목 화면이면 그 종목.
 // 이 범위가 '지금 다시 받기'가 실제로 다시 받는 범위와 같아야 숫자와 동작이 어긋나지 않는다.
-function pdfScope(){ return HOME ? PF.map(function(h){ return h.code; }) : [CODE]; }
+function pdfScope(){ return HOME ? pfCodes() : [CODE]; }
 async function pdfInfo(){
   const el = document.getElementById('pdfinfo');
   el.textContent = '확인 중…';
@@ -3804,7 +3816,7 @@ async function pdfReload(){
       const gotPdf = function(d){ return d && d.inav != null && !(d.isOfficial && d.coveragePct === 0); };
       const stale = [];
       for(let i = 0; i < codes.length; i++){
-        const nm = HOME ? (PF[i] && PF[i].name) || codes[i] : codes[i];
+        const nm = HOME ? (PF.find(function(h){ return h.code === codes[i]; }) || {}).name || codes[i] : codes[i];
         try {
           const r = await fetch('/api/inav?code=' + encodeURIComponent(codes[i]));
           const d = r.ok ? await r.json() : null; // 500이면 {error}가 와서 조용히 성공처럼 보인다
@@ -4461,8 +4473,11 @@ function pfGrip(e){
   PFDRAG = true;
   dragSort(e, '.pfrow', function(els){
     PFDRAG = false;
-    const l = els.map(function(el){ return PF[+el.dataset.i]; });
-    if(l.length === PF.length && l.some(function(h, i){ return h !== PF[i]; })) pfSet(l);
+    const pos = els.map(function(el){ return +el.dataset.i; });
+    const slots = pos.slice().sort(function(a, b){ return a - b; });
+    const l = PF.slice();
+    slots.forEach(function(p, k){ l[p] = PF[pos[k]]; });
+    if(l.some(function(h, i){ return h !== PF[i]; })) pfSet(l);
     pfRender();
   });
   if(!e.defaultPrevented) PFDRAG = false; // 행을 못 찾아 시작하지 않았다
@@ -4565,6 +4580,26 @@ function pfSet(l){
     PFERR = '서버에 저장하지 못했습니다 — 새로고침하면 되돌아갑니다.'; pfRender();
   });
 }
+// 계좌 — 같은 종목도 계좌마다 따로 담는다. 고른 계좌는 이 기기에만 기억한다(null = 전체, '' = 계좌 미지정).
+const PFACCT = 'pfAcct';
+let PFACC = (function(){ try { const v = localStorage.getItem(PFACCT); return v == null ? null : JSON.parse(v); } catch(e){ return null; } })();
+let PFACCL = [];
+function pfCodes(){ // 같은 종목은 한 번만 조회한다
+  const s = [];
+  PF.forEach(function(h){ if(s.indexOf(h.code) < 0) s.push(h.code); });
+  return s;
+}
+function pfAccts(){ // 담은 순서대로, 계좌 미지정은 맨 뒤
+  const s = []; let none = false;
+  PF.forEach(function(h){ const a = h.acct || ''; if(!a) none = true; else if(s.indexOf(a) < 0) s.push(a); });
+  if(none) s.push('');
+  return s;
+}
+function pfAcc(a){
+  PFACC = a;
+  try { if(a == null) localStorage.removeItem(PFACCT); else localStorage.setItem(PFACCT, JSON.stringify(a)); } catch(e){}
+  pfRender();
+}
 const amtHtml = (v, c) => (v>0?'▲':v<0?'▼':'')+fmt(Math.abs(v),0)+(c||'원');
 
 function pfRender(){
@@ -4583,6 +4618,15 @@ function pfRender(){
     b.classList.toggle('on', b.dataset.b === PFB);
   });
   sum.style.display = PF.length && !PF_DOWN ? '' : 'none';
+  // 계좌가 둘 이상일 때만 계좌 선택 줄을 보인다
+  const accts = pfAccts(), acEl = document.getElementById('pfaccts');
+  const acc = accts.length > 1 && accts.indexOf(PFACC) >= 0 ? PFACC : null;
+  PFACCL = accts.length > 1 ? [null].concat(accts) : [];
+  acEl.style.display = PFACCL.length && !PF_DOWN ? '' : 'none';
+  acEl.innerHTML = PFACCL.map(function(a, k){
+    return '<button type="button" class="'+(a === acc ? 'on' : '')+'" onclick="pfAcc(PFACCL['+k+'])">'
+      + (a == null ? '전체' : a === '' ? '계좌 미지정' : esc(a))+'</button>';
+  }).join('');
   if(PF_DOWN){
     sum.innerHTML = '';
     box.innerHTML = '<div id="pfempty">지우거나 덮어쓰지 않도록 편집을 잠갔습니다. 서버의 <b>portfolio.json</b>을 확인한 뒤 새로고침해 주세요.</div>';
@@ -4598,8 +4642,11 @@ function pfRender(){
     return;
   }
   const bLbl = PFB === 'price' ? '현재가' : 'iNAV';
+  const sel = [];
+  PF.forEach(function(h, i){ if(acc == null || (h.acct || '') === acc) sel.push({h: h, i: i}); });
   let cost = 0, val = 0, allKnown = true;
-  const rows = PF.map(function(h){
+  const rows = sel.map(function(x){
+    const h = x.h;
     const c = h.avg * h.qty, q = PFV[h.code] || null;
     const u = q ? (PFB === 'price' ? q.price : q.inav) : null; // 선택한 기준의 단가
     cost += c;
@@ -4607,7 +4654,7 @@ function pfRender(){
     // 종목별 어제 대비는 1주 기준(가격 옆에 붙으므로) — 합계와 달리 아는 종목만 표시한다
     const pv = q && q.base > 0 ? q.base : null;
     const dd = (u != null && pv) ? u - pv : null;
-    return { h: h, cost: c, unit: u, val: u != null ? u * h.qty : null,
+    return { h: h, i: x.i, cost: c, unit: u, val: u != null ? u * h.qty : null,
       dayD: dd, dayP: dd != null ? dd / pv * 100 : null };
   });
   const total = allKnown ? val : null;
@@ -4616,8 +4663,8 @@ function pfRender(){
   // 어제 대비 — 기준은 직전 거래일 종가다. 어제 그 수량을 종가로 들고 있었다면 얼마였는지와 견준다.
   // 하나라도 전일 종가를 모르면 합계를 내지 않는다(일부만 더하면 틀린 금액이 된다).
   let dayBase = 0, dayKnown = total != null, dayLbl = '어제보다', dayReg = false;
-  PF.forEach(function(h){
-    const q = PFV[h.code];
+  sel.forEach(function(x){
+    const h = x.h, q = PFV[h.code];
     if(q && q.dayLabel){ dayLbl = q.dayLabel; dayReg = !!q.dayReg; } // 종목마다 같다(서버가 달력으로 정한다)
     if(q && q.base > 0) dayBase += q.base * h.qty; else dayKnown = false;
   });
@@ -4649,14 +4696,16 @@ function pfRender(){
       dayHtml(dayLbl+' '+sign(dayPp)+'%p')+'</div>';
   // 비중은 선택한 기준의 평가금액 — 값이 움직이면 막대도 따라 움직인다. 아직 못 구했으면 원금 기준.
   const base = (total != null && total > 0) ? total : cost;
-  box.innerHTML = rows.map(function(r, i){
+  box.innerHTML = rows.map(function(r){
+    const i = r.i;
     const mine = r.val != null ? r.val : r.cost;
     const w = base > 0 ? Math.min(100, mine / base * 100) : 0;
     const d = r.val != null ? r.val - r.cost : null;
     const p = (d != null && r.cost > 0) ? d / r.cost * 100 : null;
     return '<div class="pfrow" data-i="'+i+'">'+
-      '<div class="nm">'+(PF.length > 1 ? '<span class="grip" onpointerdown="pfGrip(event)" title="끌어서 순서 변경">≡</span>' : '')+
+      '<div class="nm">'+(rows.length > 1 ? '<span class="grip" onpointerdown="pfGrip(event)" title="끌어서 순서 변경">≡</span>' : '')+
         '<a href="?code='+esc(r.h.code)+'" title="'+esc(r.h.name)+' 상세 보기">'+esc(r.h.name)+'</a>'+
+        (acc == null && r.h.acct ? '<span class="pfac">'+esc(r.h.acct)+'</span>' : '')+
         '<span class="act">'+
           '<button type="button" title="수정" onclick="pfOpen('+i+')">'+ICON_EDIT+'</button>'+
           '<button type="button" title="삭제" onclick="pfDel('+i+')">'+ICON_DEL+'</button>'+
@@ -4680,7 +4729,7 @@ function pfRender(){
 async function pfPxTick(){
   if(!PF.length || PF_DOWN || PFBUSY) return;
   try {
-    const d = await (await fetch('/api/px?codes='+encodeURIComponent(PF.map(function(h){ return h.code; }).join(',')))).json();
+    const d = await (await fetch('/api/px?codes='+encodeURIComponent(pfCodes().join(',')))).json();
     let any = false;
     PF.forEach(function(h){
       const v = d && d[h.code];
@@ -4703,7 +4752,9 @@ async function pfCalc(){
   // 커넥션 풀에서 밀려 오히려 3배 느렸다(실측 3종목: 순차 4.7초·100회 → 병렬 13.4초·263회).
   // in-flight 병합은 같은 키만 합치므로 서로 다른 종목의 조회는 합쳐지지 않는다.
   const stale = [];
-  for(const h of PF){
+  for(const code of pfCodes()){
+    const h = PF.find(function(x){ return x.code === code; });
+    if(!h) continue; // 계산 도중 지운 종목
     await (async function(h){
     try {
       // 종목 페이지가 갱신 주기 안에 받아 둔 게 있으면 그대로 쓴다 — 같은 응답을 두 번 받지 않는다
@@ -4714,7 +4765,9 @@ async function pfCalc(){
       // 반대로 여기서 받은 응답도 남긴다 — 이 종목을 눌러 들어가면 다시 받지 않는다
       if(!fresh && d && d.inav != null) dSave(h.code, d);
       if(!pfBPinned && d && d.krSession) PFB = pfDefBasis(d.krSession); // 공휴일 교정
-      if(d && d.etfName && d.etfName !== h.name){ h.name = d.etfName; pfSet(PF); } // 운용사 개명 반영
+      if(d && d.etfName && d.etfName !== h.name){ // 운용사 개명 반영 — 같은 종목의 다른 계좌 행도 함께
+        PF.forEach(function(x){ if(x.code === h.code) x.name = d.etfName; }); pfSet(PF);
+      }
       if(!(d && d.inav != null)) stale.push(h.name); // 응답이 왔지만 계산이 안 된 경우도 낡은 값이다
     } catch(e){ stale.push(h.name); /* 한 종목 실패가 나머지 계산을 막지 않는다 */ }
     pfRender(); // 끝난 종목부터 화면에 채운다
@@ -4735,6 +4788,11 @@ function pfOpen(i){
   document.getElementById('pfq').value = h ? h.name : '';
   document.getElementById('pfavg').value = h ? h.avg : '';
   document.getElementById('pfqty').value = h ? h.qty : '';
+  // 새로 담을 때는 지금 보고 있는 계좌를 미리 채운다
+  document.getElementById('pfacct').value = h ? (h.acct || '') : (pfAccts().length > 1 && PFACC ? PFACC : '');
+  document.getElementById('pfacctl').innerHTML = pfAccts().filter(Boolean).map(function(a){
+    return '<option value="'+esc(a)+'">';
+  }).join('');
   document.getElementById('pferr').textContent = '';
   document.getElementById('pfsugg').style.display = 'none';
   pfdlg.showModal();
@@ -4747,12 +4805,14 @@ function pfSave(){
   if(!pfPick){ err.textContent = '종목을 검색해 목록에서 선택해 주세요.'; return false; }
   if(!(avg > 0)){ err.textContent = '평균단가를 0보다 큰 값으로 입력해 주세요.'; return false; }
   if(!(qty > 0)){ err.textContent = '보유수량을 0보다 큰 값으로 입력해 주세요.'; return false; }
-  const dup = PF.findIndex(function(x){ return x.code === pfPick.code; });
-  if(dup >= 0 && dup !== pfEditIdx){ err.textContent = '이미 담긴 종목입니다. 그 종목의 수정 버튼을 눌러 주세요.'; return false; }
+  const acct = document.getElementById('pfacct').value.trim().slice(0, 20);
   const rec = {code: pfPick.code, name: pfPick.name, avg: avg, qty: qty};
+  if(acct) rec.acct = acct;
   const l = PF.slice();
   if(pfEditIdx >= 0) l[pfEditIdx] = rec; else l.push(rec);
   pfSet(l);
+  // 지금 보고 있는 계좌 밖으로 담았으면 전체로 돌려 방금 담은 행이 보이게 한다
+  if(PFACC != null && acct !== PFACC) pfAcc(null);
   pfdlg.close();
   pfRender();
   pfCalc();
@@ -4760,7 +4820,7 @@ function pfSave(){
 }
 function pfDel(i){
   const h = PF[i];
-  if(!h || !confirm(h.name+'을(를) 포트폴리오에서 삭제할까요?')) return;
+  if(!h || !confirm(h.name+(h.acct ? ' ('+h.acct+')' : '')+'을(를) 포트폴리오에서 삭제할까요?')) return;
   const l = PF.slice(); l.splice(i, 1); pfSet(l);
   pfRender();
 }
